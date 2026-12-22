@@ -1,0 +1,283 @@
+TP3.Doc.txt
+
+
+
+
+
+goatjo@hp:~$ sudo mkdir -p /var/www/html/netinventaire /var/www/config && sudo chown -R $USER:$USER /var/www/html/netinventaire
+[sudo] Mot de passe de goatjo : 
+Désolé, essayez de nouveau.
+[sudo] Mot de passe de goatjo : 
+goatjo@hp:~$ ls -ld /var/www/html/netinventaire
+drwxr-xr-x 2 goatjo goatjo 4096 déc.  22 01:26 /var/www/html/netinventaire
+goatjo@hp:~$ ls -ld /var/www/config
+drwxr-xr-x 2 root root 4096 déc.  22 01:26 /var/www/config
+goatjo@hp:~$ sudo mariadb
+Welcome to the MariaDB monitor.  Commands end with ; or \g.
+Your MariaDB connection id is 49
+Server version: 10.11.14-MariaDB-0ubuntu0.24.04.1 Ubuntu 24.04
+
+Copyright (c) 2000, 2018, Oracle, MariaDB Corporation Ab and others.
+
+Type 'help;' or '\h' for help. Type '\c' to clear the current input statement.
+
+MariaDB [(none)]> CREATE DATABASE IF NOT EXISTS netinventaire CHARACTER SET utf8mb4;
+Query OK, 1 row affected (0,006 sec)
+
+MariaDB [(none)]> USE netinventaire;
+Database changed
+MariaDB [netinventaire]> 
+MariaDB [netinventaire]> CREATE TABLE IF NOT EXISTS equipements (
+    ->   id INT AUTO_INCREMENT PRIMARY KEY,
+    ->   nom VARCHAR(50) NOT NULL,
+    ->   type VARCHAR(30) NOT NULL,
+    ->   adresse_ip VARCHAR(15) NOT NULL UNIQUE,
+    ->   site VARCHAR(50) NOT NULL,
+    ->   date_ajout TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    -> );
+Query OK, 0 rows affected (0,023 sec)
+
+MariaDB [netinventaire]> 
+MariaDB [netinventaire]> INSERT IGNORE INTO equipements (nom, type, adresse_ip, site) VALUES
+    -> ('SW-CORE-01', 'Commutateur', '10.0.0.2', 'Dakar'),
+    -> ('RTR-EDGE-01', 'Routeur', '10.0.0.1', 'Dakar'),
+    -> ('AP-BIB-03', 'Borne Wi-Fi', '10.0.20.13', 'Thiès'),
+    -> ('FW-DMZ-01', 'Pare-feu', '10.0.0.254', 'Saint-Louis');
+Query OK, 4 rows affected (0,004 sec)
+Records: 4  Duplicates: 0  Warnings: 0
+
+MariaDB [netinventaire]> 
+MariaDB [netinventaire]> CREATE USER IF NOT EXISTS 'netinv_app'@'%' IDENTIFIED BY 'Passer123';
+Query OK, 0 rows affected (0,010 sec)
+
+MariaDB [netinventaire]> GRANT SELECT, INSERT, UPDATE, DELETE ON netinventaire.* TO 'netinv_app'@'%';
+Query OK, 0 rows affected (0,002 sec)
+
+MariaDB [netinventaire]> FLUSH PRIVILEGES;
+Query OK, 0 rows affected (0,002 sec)
+
+MariaDB [netinventaire]> EXIT;
+Bye
+goatjo@hp:~$ sudo tee /var/www/config/config.php >/dev/null <<'EOF'
+<?php
+$host = "localhost";
+$user = "netinv_app";
+$pass = "Passer123";
+$db   = "netinventaire";
+
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+try {
+    $conn = mysqli_connect($host, $user, $pass, $db);
+    mysqli_set_charset($conn, "utf8mb4");
+} catch (mysqli_sql_exception $e) {
+    error_log("NetInventaire: " . $e->getMessage());
+    http_response_code(503);
+    exit("Service momentanément indisponible.");
+}
+EOF
+sudo chown root:www-data /var/www/config/config.php
+sudo chmod 640 /var/www/config/config.php
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/formulaire.html
+<!DOCTYPE html>
+<html lang="fr">
+<head><meta charset="UTF-8"><title>Ajout d'un équipement</title></head>
+<body>
+  <h2>Ajouter un équipement</h2>
+  <form method="POST" action="ajouter.php">
+    Nom: <input type="text" name="nom" required><br>
+    Type: <input type="text" name="type" required><br>
+    Adresse IP: <input type="text" name="adresse_ip" required><br>
+    Site: <input type="text" name="site" required><br>
+    <input type="submit" value="Ajouter">
+  </form>
+  <p><a href="liste.php">Voir tous les équipements</a></p>
+</body>
+</html>
+EOF
+goatjo@hp:~$ 
+goatjo@hp:~$ 
+goatjo@hp:~$ 
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/ajouter.php
+<?php
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: formulaire.html');
+    exit;
+}
+require "/var/www/config/config.php";
+
+$nom  = trim($_POST['nom'] ?? '');
+$type = trim($_POST['type'] ?? '');
+$ip   = trim($_POST['adresse_ip'] ?? '');
+$site = trim($_POST['site'] ?? '');
+$retour = "<br><a href='formulaire.html'>Retour au formulaire</a>";
+
+if ($nom === '' || $type === '' || $site === '' || $ip === '') {
+    exit("Tous les champs sont obligatoires." . $retour);
+}
+if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+    exit("Adresse IPv4 invalide." . $retour);
+}
+
+try {
+    $req = mysqli_prepare($conn, "INSERT INTO equipements (nom, type, adresse_ip, site) VALUES (?, ?, ?, ?)");
+    mysqli_stmt_bind_param($req, "ssss", $nom, $type, $ip, $site);
+    mysqli_stmt_execute($req);
+    header('Location: liste.php');
+EOF exit("Enregistrement impossible pour le moment." . $retour);;
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/liste.php
+<?php
+require "/var/www/config/config.php";
+$result = mysqli_query($conn, "SELECT id, nom, type, adresse_ip, site FROM equipements ORDER BY site, nom");
+function h($texte) {
+    return htmlspecialchars((string)$texte, ENT_QUOTES, 'UTF-8');
+}
+?>
+<!DOCTYPE html>
+<html lang="fr">
+<head><meta charset="UTF-8"><title>NetInventaire</title></head>
+<body>
+  <h2>Liste des équipements</h2>
+  <table border="1" cellpadding="5">
+    <tr><th>Nom</th><th>Type</th><th>Adresse IP</th><th>Site</th><th>Actions</th></tr> 
+    <?php while ($row = mysqli_fetch_assoc($result)): ?>
+      <tr>
+        <td><?= h($row['nom']) ?></td>
+        <td><?= h($row['type']) ?></td>
+        <td><?= h($row['adresse_ip']) ?></td>
+        <td><?= h($row['site']) ?></td>
+        <td>
+          <a href="modifier.php?id=<?= (int)$row['id'] ?>">Modifier</a>
+          <form method="POST" action="supprimer.php" style="display:inline">
+            <input type="hidden" name="id" value="<?= (int)$row['id'] ?>">
+            <input type="submit" value="Supprimer">
+          </form>
+        </td>
+EOFtml> href="formulaire.html">Ajouter un équipement</a></p>
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/chercher.php
+<?php
+require "/var/www/config/config.php";
+$site = trim($_GET['site'] ?? '');
+$req = mysqli_prepare($conn, "SELECT nom, type, adresse_ip, site FROM equipements WHERE site = ?");
+mysqli_stmt_bind_param($req, "s", $site);
+mysqli_stmt_execute($req);
+$result = mysqli_stmt_get_result($req);
+function h($texte) {
+    return htmlspecialchars((string)$texte, ENT_QUOTES, 'UTF-8');
+}
+?>
+<!DOCTYPE html>
+<html lang="fr">
+<head><meta charset="UTF-8"><title>Recherche</title></head>
+<body>
+  <h2>Équipements du site : <?= h($site) ?></h2>
+  <table border="1" cellpadding="5">
+    <tr><th>Nom</th><th>Type</th><th>Adresse IP</th><th>Site</th></tr>
+    <?php while ($row = mysqli_fetch_assoc($result)): ?>
+      <tr>
+        <td><?= h($row['nom']) ?></td>
+        <td><?= h($row['type']) ?></td>
+        <td><?= h($row['adresse_ip']) ?></td>
+        <td><?= h($row['site']) ?></td>
+      </tr>
+    <?php endwhile; ?>
+  </table>
+  <p><a href="liste.php">Retour à la liste</a></p>
+</body>
+</html>
+EOF
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/supprimer.php
+<?php
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: liste.php');
+    exit;
+}
+require "/var/www/config/config.php";
+$id = (int)($_POST['id'] ?? 0);
+$req = mysqli_prepare($conn, "DELETE FROM equipements WHERE id = ?");
+mysqli_stmt_bind_param($req, "i", $id);
+mysqli_stmt_execute($req);
+header('Location: liste.php');
+exit;
+EOF
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/modifier.php
+<?php
+require "/var/www/config/config.php";
+
+function h($texte) {
+    return htmlspecialchars((string)$texte, ENT_QUOTES, 'UTF-8');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $id   = (int)($_POST['id'] ?? 0);
+    $nom  = trim($_POST['nom'] ?? '');
+    $type = trim($_POST['type'] ?? '');
+    $ip   = trim($_POST['adresse_ip'] ?? '');
+    $site = trim($_POST['site'] ?? '');
+    $retour = "<br><a href='modifier.php?id=" . $id . "'>Retour</a> | <a href='liste.php'>Liste</a>";
+
+    if ($id <= 0) {
+        header('Location: liste.php');
+        exit;
+    }
+    if ($nom === '' || $type === '' || $site === '' || $ip === '') {
+        exit("Tous les champs sont obligatoires." . $retour);
+    }
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        exit("Adresse IPv4 invalide." . $retour);
+    }
+
+    try {
+        $req = mysqli_prepare($conn, "UPDATE equipements SET nom = ?, type = ?, adresse_ip = ?, site = ? WHERE id = ?");
+        mysqli_stmt_bind_param($req, "ssssi", $nom, $type, $ip, $site, $id);
+EOFtml> href="liste.php">Retour à la liste</a></p>= h($eq['site']) ?>" required><br> ?
+goatjo@hp:~$ cat <<'EOF' > /var/www/html/netinventaire/modifier.php
+<?php
+require "/var/www/config/config.php";
+function h($t) { return htmlspecialchars((string)$t, ENT_QUOTES, 'UTF-8'); }
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $id = (int)($_POST['id'] ?? 0);
+    $nom = trim($_POST['nom'] ?? ''); $type = trim($_POST['type'] ?? '');
+    $ip = trim($_POST['adresse_ip'] ?? ''); $site = trim($_POST['site'] ?? '');
+    $ret = "<br><a href='modifier.php?id=$id'>Retour</a> | <a href='liste.php'>Liste</a>";
+    if ($id <= 0) { header('Location: liste.php'); exit; }
+    if ($nom === '' || $type === '' || $ip === '' || $site === '') exit("Champs obligatoires." . $ret);
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) exit("IPv4 invalide." . $ret);
+    try {
+        $req = mysqli_prepare($conn, "UPDATE equipements SET nom=?, type=?, adresse_ip=?, site=? WHERE id=?");
+        mysqli_stmt_bind_param($req, "ssssi", $nom, $type, $ip, $site, $id);
+        mysqli_stmt_execute($req);
+        header('Location: liste.php'); exit;
+    } catch (mysqli_sql_exception $e) {
+        exit(($e->getCode() === 1062 ? "IP déjà utilisée." : "Erreur modification.") . $ret);
+    }
+}
+
+$id = (int)($_GET['id'] ?? 0);
+if ($id <= 0) { header('Location: liste.php'); exit; }
+$req = mysqli_prepare($conn, "SELECT id, nom, type, adresse_ip, site FROM equipements WHERE id=?");
+EOForm><p><a href="liste.php">Retour</a></p></body></html>ite']) ?>" required><br>uire
+goatjo@hp:~$ for f in /var/www/html/netinventaire/*.php; do php -l "$f"; done
+No syntax errors detected in /var/www/html/netinventaire/ajouter.php
+No syntax errors detected in /var/www/html/netinventaire/chercher.php
+No syntax errors detected in /var/www/html/netinventaire/liste.php
+No syntax errors detected in /var/www/html/netinventaire/modifier.php
+No syntax errors detected in /var/www/html/netinventaire/supprimer.php
+goatjo@hp:~$ curl -I http://localhost/netinventaire/liste.php
+HTTP/1.1 200 OK
+Date: Tue, 22 Dec 2026 02:02:05 GMT
+Server: Apache/2.4.58 (Ubuntu)
+Content-Type: text/html; charset=UTF-8
+
+goatjo@hp:~$ sudo systemctl enable --now apache2 mariadb
+sudo systemctl is-active apache2 mariadb
+[sudo] Mot de passe de goatjo : 
+Désolé, essayez de nouveau.
+[sudo] Mot de passe de goatjo : 
+Synchronizing state of apache2.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable apache2
+Synchronizing state of mariadb.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable mariadb
+active
+active
+goatjo@hp:~$ 
